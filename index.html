@@ -1,0 +1,102 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>VPC1:{"o":"hello","n":0}</title>
+</head>
+<body>
+<!--
+  Deadlock Voice Pings - chat bridge page.
+
+  The Voice Pings mod loads this page in a hidden in-game browser panel (the
+  game's browser only opens https pages). The page gets your dictated messages
+  from the Voice Pings app and hands them to the mod by changing its title to
+  "VPC1:" plus a short JSON text.
+
+  Two ways to reach the app, tried at the same time:
+   1. Directly on your PC: http://127.0.0.1:47613/next (the app's local server).
+   2. Through ntfy.sh, a free public relay, on a random channel only your app and
+      mod know. Used if the browser blocks route 1.
+  The channel name arrives after "#c=" in this page's address.
+-->
+<script>
+"use strict";
+var LOCAL = "http://127.0.0.1:47613";
+var params = new URLSearchParams(location.hash.slice(1));
+var channel = (params.get("c") || "").replace(/[^A-Za-z0-9_-]/g, "");
+var seen = {};
+var n = 0;
+var queue = [];
+var showing = false;
+
+function setTitle(obj) { document.title = "VPC1:" + JSON.stringify(obj); }
+
+// The mod reacts to each new title, so messages go out one at a time.
+function deliver(msg) {
+  if (!msg || !msg.id || !msg.t || seen[msg.id]) return;
+  seen[msg.id] = true;
+  queue.push(msg);
+  pump();
+}
+function pump() {
+  if (showing || !queue.length) return;
+  var m = queue.shift();
+  showing = true;
+  setTitle({o: "say", id: m.id, t: m.t, via: m.via});
+  setTimeout(function () { showing = false; pump(); }, 150);
+}
+function status(text) { setTitle({o: "status", n: ++n, s: text}); }
+function hello() { if (!showing) setTitle({o: "hello", n: ++n, c: channel ? 1 : 0}); }
+
+// Route 1: the app on this PC.
+var localLast = "";
+var localOk = false;
+async function localLoop() {
+  for (;;) {
+    try {
+      var r = await fetch(LOCAL + "/next?after=" + encodeURIComponent(localLast), {cache: "no-store"});
+      if (!localOk) { localOk = true; status("local ok"); }
+      if (r.status === 200) {
+        var m = await r.json();
+        if (m.reset) { localLast = m.id; }
+        else if (m.id !== localLast) { localLast = m.id; deliver({id: "L" + m.id + ":" + m.t.length, t: m.t, via: "local", key: m.k}); }
+      }
+    } catch (e) {
+      if (localOk || n < 3) status("local blocked: " + String(e).slice(0, 80));
+      localOk = false;
+      await new Promise(function (res) { setTimeout(res, 3000); });
+    }
+  }
+}
+
+// Route 2: the ntfy.sh relay.
+function relay() {
+  if (!channel) { status("no relay channel"); return; }
+  var es = new EventSource("https://ntfy.sh/" + channel + "/sse");
+  es.onopen = function () { status("relay ok"); };
+  es.onerror = function () { status("relay error"); };
+  es.onmessage = function (ev) {
+    try {
+      var outer = JSON.parse(ev.data);
+      var m = JSON.parse(outer.message);
+      if (m && m.id && m.t && Date.now() / 1000 - (outer.time || 0) < 20) deliver({id: "R" + m.id, t: m.t, via: "relay", key: m.k});
+    } catch (e) {}
+  };
+}
+
+// Both routes carry the same message; the app gives it the same key on both,
+// so a message that arrives twice is only sent once.
+var keys = {};
+var plainDeliver = deliver;
+deliver = function (msg) {
+  if (msg.key) { if (keys[msg.key]) return; keys[msg.key] = true; }
+  plainDeliver(msg);
+};
+
+hello();
+setInterval(hello, 15000);
+localLoop();
+relay();
+</script>
+</body>
+</html>
